@@ -1,0 +1,8 @@
+target: http://localhost:3000/api/v3/transfer
+tokens:
+  alice: ALICE_TOKEN_PLACEHOLDER
+  bob: BOB_TOKEN_PLACEHOLDER
+
+# Optional configuration overrides (ADR-003, ADR-004)
+# wordlist: wordlists/version_patterns.txt
+# version_segment: v3
