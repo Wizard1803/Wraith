@@ -43,6 +43,11 @@ async def main():
     token_bob = config["tokens"]["bob"]
     wordlist = config.get("wordlist")
     version_segment = config.get("version_segment")
+    bola_target = config.get("bola_target") or target_url
+    bopla_target = config.get("bopla_target") or target_url
+    bopla_verify_url = config.get("bopla_verify_url")
+    bopla_payloads = config.get("bopla_payloads")
+    bopla_base_payload = config.get("bopla_base_payload")
 
     findings = []
     skipped_modules = []
@@ -67,7 +72,7 @@ async def main():
     # Run BOLA
     if args.bola or args.all:
         try:
-            bola_results = await test_bola(target_url, token_alice, token_bob)
+            bola_results = await test_bola(bola_target, token_alice, token_bob)
             if bola_results:
                 findings.extend(bola_results)
         except Exception:
@@ -78,7 +83,13 @@ async def main():
     # Run BOPLA
     if args.bopla or args.all:
         try:
-            bopla_results = await test_bopla(target_url)
+            bopla_results = await test_bopla(
+                bopla_target,
+                payloads=bopla_payloads,
+                token=token_alice,
+                verify_url=bopla_verify_url,
+                base_payload=bopla_base_payload,
+            )
             if bopla_results:
                 findings.extend(bopla_results)
         except Exception:
