@@ -8,15 +8,28 @@ import httpx
 DEFAULT_PATTERNS = (
     "v0", "v1", "v2", "v3", "v4", "v5",
     "dev", "beta", "internal", "alpha",
-    "old", "legacy", "test", "api",
+    "old", "legacy", "test", "api", "staging",
     "test-api", "dummy", "public", "private",
 )
+
+DEFAULT_TIMEOUT_SECONDS = 10.0
 
 # Matches common API version/environment path segments (ADR-003).
 VERSION_SEGMENT_PATTERN = re.compile(
     r"^(v\d+|beta|alpha|dev|internal|staging|old|legacy|test)$",
     re.IGNORECASE,
 )
+
+# Status code -> (severity, meaning) mapping per ADR-005 (404 is intentionally omitted/skipped).
+STATUS_CLASSIFICATION: dict[int, tuple[str, str]] = {
+    200: ("HIGH", "Alive, accessible, no auth required"),
+    401: ("HIGH", "Alive, auth required - endpoint exists, possible bypass target"),
+    403: ("MEDIUM", "Alive, authenticated but access denied - possible privilege escalation"),
+    500: ("MEDIUM", "Alive but unstable - something executed and crashed"),
+    301: ("LOW-MEDIUM", "Alive, redirects elsewhere (not followed)"),
+    302: ("LOW-MEDIUM", "Alive, redirects elsewhere (not followed)"),
+    405: ("LOW", "Alive, wrong HTTP method - endpoint exists"),
+}
 
 
 def _load_patterns(wordlist: str | None) -> list[str]:
@@ -83,6 +96,44 @@ def _generate_candidate_urls(
     return candidate_urls
 
 
+async def _probe_endpoint(
+    client: httpx.AsyncClient,
+    url: str,
+    headers: dict[str, str],
+) -> tuple[str, httpx.Response | None, Exception | None]:
+    """Send a single non-redirecting GET probe and capture either the response or request error."""
+    try:
+        response = await client.get(url, headers=headers, follow_redirects=False)
+        return url, response, None
+    except httpx.RequestError as exc:
+        return url, None, exc
+
+
+def _classify_response(url: str, response: httpx.Response) -> dict | None:
+    """Map an HTTP response to an ADR-005 finding dict, returning None for 404."""
+    status_code = response.status_code
+    if status_code == 404:
+        return None
+
+    if status_code in STATUS_CLASSIFICATION:
+        severity, description = STATUS_CLASSIFICATION[status_code]
+        if status_code in (301, 302):
+            location = response.headers.get("location", "unknown")
+            description = f"{description} -> {location}"
+    else:
+        severity = "INFO"
+        description = f"Unknown response status code: {status_code}"
+
+    return {
+        "module": "fuzzer",
+        "api_category": "API9",
+        "endpoint": url,
+        "status_code": status_code,
+        "severity": severity,
+        "description": description,
+    }
+
+
 async def fuzz_endpoints(
     target_url: str,
     token: str,
@@ -112,4 +163,32 @@ async def fuzz_endpoints(
     """
     patterns = _load_patterns(wordlist)
     candidate_urls = _generate_candidate_urls(target_url, patterns, version_segment)
-    return [], {}
+
+    headers = {}
+    if token:
+        auth_value = token if token.lower().startswith("bearer ") else f"Bearer {token}"
+        headers["Authorization"] = auth_value
+
+    async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT_SECONDS) as client:
+        probe_results = await asyncio.gather(
+            *(_probe_endpoint(client, url, headers) for url in candidate_urls)
+        )
+
+    findings = []
+    response_headers = {}
+    failed_requests = 0
+
+    for url, response, error in probe_results:
+        if error is not None or response is None:
+            failed_requests += 1
+            continue
+
+        finding = _classify_response(url, response)
+        if finding is not None:
+            findings.append(finding)
+            response_headers[url] = dict(response.headers)
+
+    if failed_requests == len(candidate_urls) and candidate_urls:
+        raise ConnectionError(f"Target unreachable: all {failed_requests} fuzzer requests failed.")
+
+    return findings, response_headers
