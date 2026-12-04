@@ -32,42 +32,60 @@ async def main():
         return
         
     # Load and validate configuration
-    config = load_config(args.config)
+    try:
+        config = load_config(args.config)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"[!] Config error: {exc}")
+        return
+
     target_url = config["target"]
     token_alice = config["tokens"]["alice"]
-    token_bob = config["tokens"]["bob"] 
-    
+    token_bob = config["tokens"]["bob"]
+    wordlist = config.get("wordlist")
+    version_segment = config.get("version_segment")
+
     findings = []
-    fuzzer_responses = {}  # Placeholder for actual fuzzer responses/headers
-    
+    skipped_modules = []
+    fuzzer_responses = {}
+
     # Run Fuzzer
     if args.fuzz or args.all:
         try:
-            fuzz_results = await fuzz_endpoints(target_url, token_alice)
+            fuzz_results, fuzzer_responses = await fuzz_endpoints(
+                target_url,
+                token_alice,
+                wordlist=wordlist,
+                version_segment=version_segment,
+            )
             if fuzz_results:
                 findings.extend(fuzz_results)
-                # In actual implementation, fuzzer should also return responses for misconfig
-        except Exception as e:
-            print("[!] Fuzzer module failed: target unreachable or wrong URL. Check the URL is correct. Skipping and continuing...")
-            
+        except Exception:
+            reason = "Target unreachable or wrong URL. Check the URL is correct."
+            print(f"[!] Fuzzer module failed: {reason} Skipping and continuing...")
+            skipped_modules.append({"module": "fuzzer", "reason": reason})
+
     # Run BOLA
     if args.bola or args.all:
         try:
             bola_results = await test_bola(target_url, token_alice, token_bob)
             if bola_results:
                 findings.extend(bola_results)
-        except Exception as e:
-            print("[!] BOLA module failed: Token expired. Check the tokens are correct. Skipping and continuing...")
-            
+        except Exception:
+            reason = "Token expired or unexpected response. Check the tokens are correct."
+            print(f"[!] BOLA module failed: {reason} Skipping and continuing...")
+            skipped_modules.append({"module": "bola", "reason": reason})
+
     # Run BOPLA
     if args.bopla or args.all:
         try:
             bopla_results = await test_bopla(target_url)
             if bopla_results:
                 findings.extend(bopla_results)
-        except Exception as e:
-            print("[!] BOPLA module failed: No writable endpoint found. Check the endpoint is correct. Skipping and continuing...")
-            
+        except Exception:
+            reason = "No writable endpoint found. Check the endpoint is correct."
+            print(f"[!] BOPLA module failed: {reason} Skipping and continuing...")
+            skipped_modules.append({"module": "bopla", "reason": reason})
+
     # Run Misconfig
     if args.misconfig or args.all:
         try:
@@ -75,13 +93,15 @@ async def main():
             misconfig_results = check_misconfig(fuzzer_responses)
             if misconfig_results:
                 findings.extend(misconfig_results)
-        except Exception as e:
-            print("[!] Misconfig checker failed: Empty fuzzer response. Check if the fuzzer ran successfully. Skipping and continuing...")
-            
+        except Exception:
+            reason = "Empty fuzzer response. Check if the fuzzer ran successfully."
+            print(f"[!] Misconfig checker failed: {reason} Skipping and continuing...")
+            skipped_modules.append({"module": "misconfig", "reason": reason})
+
     # Report findings
-    print_results(findings)
+    print_results(findings, skipped_modules=skipped_modules)
     if args.output:
-        export_results(findings, args.output)
+        export_results(findings, args.output, skipped_modules=skipped_modules)
 
 if __name__ == "__main__":
     asyncio.run(main())
