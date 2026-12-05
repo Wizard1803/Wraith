@@ -2,6 +2,8 @@ import json
 from datetime import datetime, timezone
 
 from rich.console import Console
+from rich.markup import escape
+from rich.panel import Panel
 from rich.table import Table
 
 SEVERITY_ORDER = {
@@ -55,10 +57,10 @@ def _build_findings_table(title: str, items: list[dict]) -> Table:
         style = SEVERITY_STYLES.get(severity, "white")
         table.add_row(
             f"[{style}]{severity}[/{style}]",
-            str(item.get("module", "-")),
-            str(item.get("api_category", "-")),
-            str(item.get("endpoint", "-")),
-            str(item.get("description", "")),
+            escape(str(item.get("module", "-"))),
+            escape(str(item.get("api_category", "-"))),
+            escape(str(item.get("endpoint", "-"))),
+            escape(str(item.get("description", ""))),
         )
     return table
 
@@ -89,6 +91,7 @@ def _render_markdown(
     actionable: list[dict],
     informational: list[dict],
     skipped: list[dict],
+    scan_context: dict | None = None,
 ) -> str:
     """Build a complete Markdown pentest report string."""
     lines = [
@@ -98,6 +101,14 @@ def _render_markdown(
         f"- **Actionable Findings:** {len(actionable)}",
         f"- **Informational Findings:** {len(informational)}",
         f"- **Skipped Modules:** {len(skipped)}",
+    ]
+
+    if scan_context:
+        lines.extend(["", "## Scan Inputs", ""])
+        for key, value in scan_context.items():
+            lines.append(f"- **{key}**: {value}")
+
+    lines.extend([
         "",
         "## Actionable Findings",
         "",
@@ -106,7 +117,7 @@ def _render_markdown(
         "## Informational Findings",
         "",
         *_render_markdown_table(informational),
-    ]
+    ])
 
     if skipped:
         lines.extend(["", "## Skipped Modules", ""])
@@ -118,11 +129,16 @@ def _render_markdown(
     return "\n".join(lines) + "\n"
 
 
-def print_results(findings: list, skipped_modules: list | None = None):
+def print_results(
+    findings: list,
+    skipped_modules: list | None = None,
+    scan_context: dict | None = None,
+):
     """
     Prints findings to terminal using rich formatting (ADR-001, ADR-005, ADR-008).
     
     Features:
+    - Displays run input context (targets, payloads, safe token labels) when provided.
     - Displays findings grouped by severity (CRITICAL, HIGH, MEDIUM, LOW, INFO).
     - INFO findings (e.g. server/framework disclosure) displayed separately from actionable findings.
     - Displays status of skipped modules along with plain-English reasons.
@@ -130,9 +146,17 @@ def print_results(findings: list, skipped_modules: list | None = None):
     Args:
         findings (list): Findings collected from executed modules.
         skipped_modules (list, optional): Modules skipped during the run with reasons.
+        scan_context (dict, optional): Safe input summary for the scan.
     """
     skipped = skipped_modules or []
     actionable, informational = _split_and_sort_findings(findings or [])
+
+    if scan_context:
+        context_lines = "\n".join(
+            f"[bold]{escape(str(k))}:[/bold] {escape(str(v))}"
+            for k, v in scan_context.items()
+        )
+        console.print(Panel(context_lines, title="Scan Inputs", border_style="cyan", expand=False))
 
     if actionable:
         console.print(_build_findings_table("Wraith Actionable Findings", actionable))
@@ -147,11 +171,19 @@ def print_results(findings: list, skipped_modules: list | None = None):
         skipped_table.add_column("Module", style="yellow", no_wrap=True)
         skipped_table.add_column("Reason", overflow="fold")
         for entry in skipped:
-            skipped_table.add_row(str(entry.get("module", "-")), str(entry.get("reason", "-")))
+            skipped_table.add_row(
+                escape(str(entry.get("module", "-"))),
+                escape(str(entry.get("reason", "-"))),
+            )
         console.print(skipped_table)
 
 
-def export_results(findings: list, format: str, skipped_modules: list | None = None):
+def export_results(
+    findings: list,
+    format: str,
+    skipped_modules: list | None = None,
+    scan_context: dict | None = None,
+):
     """
     Exports findings and run summary to JSON or Markdown (ADR-001).
     
@@ -159,6 +191,7 @@ def export_results(findings: list, format: str, skipped_modules: list | None = N
         findings (list): Findings collected from executed modules.
         format (str): Output format ("json" or "markdown").
         skipped_modules (list, optional): Modules skipped during the run with reasons.
+        scan_context (dict, optional): Safe input summary for the scan.
     """
     if format not in EXPORT_FILENAMES:
         raise ValueError(f"Unsupported output format '{format}'. Expected 'json' or 'markdown'.")
@@ -170,6 +203,7 @@ def export_results(findings: list, format: str, skipped_modules: list | None = N
     if format == "json":
         payload = {
             "generated_at": datetime.now(timezone.utc).isoformat(),
+            "scan_context": scan_context or {},
             "summary": {
                 "total_findings": len(actionable) + len(informational),
                 "actionable_count": len(actionable),
@@ -182,7 +216,7 @@ def export_results(findings: list, format: str, skipped_modules: list | None = N
         }
         content = json.dumps(payload, indent=2)
     else:
-        content = _render_markdown(actionable, informational, skipped)
+        content = _render_markdown(actionable, informational, skipped, scan_context=scan_context)
 
     with open(output_path, "w", encoding="utf-8") as f:
         f.write(content)
