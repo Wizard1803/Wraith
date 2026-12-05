@@ -50,7 +50,10 @@ wraith/
    pip install -r requirements.txt
    ```
 
-3. Update `wraith.yaml` with your local lab URL and test user tokens (keep real tokens uncommitted).
+3. Copy `wraith.example.yaml` to `wraith.yaml` and populate your local lab URL and test user tokens (`wraith.yaml` is gitignored so local tokens stay uncommitted):
+   ```bash
+   cp wraith.example.yaml wraith.yaml
+   ```
 
 ---
 
@@ -90,10 +93,16 @@ Optional overrides:
 - `wordlist`: Path to a custom version pattern file.
 - `version_segment`: Explicit segment to mutate if regex auto-detection finds none.
 - `bola_target`: Dedicated endpoint URL for BOLA testing (defaults to `target`).
+- `bola_method`: HTTP method for BOLA checks (`GET` by default; set `POST` for body-based routes).
+- `bola_payload`: Optional JSON request body for `POST` BOLA routes (e.g. `account_id`, `amount`).
 - `bopla_target`: Dedicated write endpoint URL for BOPLA testing (defaults to `target`).
 - `bopla_verify_url`: Separate `GET` endpoint to verify persisted user state (defaults to `bopla_target`).
 - `bopla_payloads`: Custom list/mapping of field names or path to a payload file.
 - `bopla_base_payload`: Dictionary of baseline JSON fields required by the target write route.
+
+### Note on Confirmed vs. Potential BOLA
+- **Confirmed (`HIGH`):** Alice receives a `2xx` response whose parsed body matches Bob's baseline identically (typical on read endpoints like `/rest/basket/{id}`).
+- **Potential (`MEDIUM`):** Alice receives a `2xx` response, *but* the body differs from Bob's baseline — which happens on **stateful write routes** (e.g. a transfer endpoint returning a decrementing `remaining_balance`) or endpoints with dynamic fields like timestamps/request IDs. Both `Bob` and `Alice` response previews are printed in the terminal table (and full bodies are saved under `baseline_response` / `test_response` in `--output json`) so you can verify immediately without guessing or false positives.
 
 ---
 

@@ -3,10 +3,14 @@ tokens:
   alice: ALICE_TOKEN_PLACEHOLDER
   bob: BOB_TOKEN_PLACEHOLDER
 
-# Optional configuration overrides (ADR-003, ADR-004, ADR-007)
+# Optional configuration overrides
 # wordlist: wordlists/version_patterns.txt
 # version_segment: v3
-# bola_target: http://localhost:3000/api/v1/accounts/2
+# bola_target: http://localhost:3000/api/v1/transfer
+# bola_method: POST
+# bola_payload:
+#   account_id: ACC002
+#   amount: 10
 # bopla_target: http://localhost:3000/api/dev/update_user
 # bopla_verify_url: http://localhost:3000/api/dev/user
 # bopla_payloads:
