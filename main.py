@@ -44,6 +44,8 @@ async def main():
     wordlist = config.get("wordlist")
     version_segment = config.get("version_segment")
     bola_target = config.get("bola_target") or target_url
+    bola_method = config.get("bola_method", "GET")
+    bola_payload = config.get("bola_payload")
     bopla_target = config.get("bopla_target") or target_url
     bopla_verify_url = config.get("bopla_verify_url")
     bopla_payloads = config.get("bopla_payloads")
@@ -52,6 +54,10 @@ async def main():
     findings = []
     skipped_modules = []
     fuzzer_responses = {}
+
+    def record_skip(label: str, module_key: str, reason: str) -> None:
+        print(f"[!] {label} skipped: {reason}")
+        skipped_modules.append({"module": module_key, "reason": reason})
 
     # Run Fuzzer
     if args.fuzz or args.all:
@@ -64,21 +70,31 @@ async def main():
             )
             if fuzz_results:
                 findings.extend(fuzz_results)
+        except (ValueError, FileNotFoundError) as exc:
+            record_skip("Fuzzer module", "fuzzer", str(exc))
+        except ConnectionError:
+            record_skip("Fuzzer module", "fuzzer", "Target unreachable. Check the server is running and the URL is correct.")
         except Exception:
-            reason = "Target unreachable or wrong URL. Check the URL is correct."
-            print(f"[!] Fuzzer module failed: {reason} Skipping and continuing...")
-            skipped_modules.append({"module": "fuzzer", "reason": reason})
+            record_skip("Fuzzer module", "fuzzer", "Unexpected error while probing target endpoints.")
 
     # Run BOLA
     if args.bola or args.all:
         try:
-            bola_results = await test_bola(bola_target, token_alice, token_bob)
+            bola_results = await test_bola(
+                bola_target,
+                token_alice,
+                token_bob,
+                method=bola_method,
+                payload=bola_payload,
+            )
             if bola_results:
                 findings.extend(bola_results)
+        except (ValueError, FileNotFoundError) as exc:
+            record_skip("BOLA module", "bola", str(exc))
+        except ConnectionError:
+            record_skip("BOLA module", "bola", "Target unreachable during BOLA check.")
         except Exception:
-            reason = "Token expired or unexpected response. Check the tokens are correct."
-            print(f"[!] BOLA module failed: {reason} Skipping and continuing...")
-            skipped_modules.append({"module": "bola", "reason": reason})
+            record_skip("BOLA module", "bola", "Unexpected error while running BOLA check.")
 
     # Run BOPLA
     if args.bopla or args.all:
@@ -92,10 +108,12 @@ async def main():
             )
             if bopla_results:
                 findings.extend(bopla_results)
+        except (ValueError, FileNotFoundError) as exc:
+            record_skip("BOPLA module", "bopla", str(exc))
+        except ConnectionError:
+            record_skip("BOPLA module", "bopla", "Target unreachable during BOPLA check.")
         except Exception:
-            reason = "No writable endpoint found. Check the endpoint is correct."
-            print(f"[!] BOPLA module failed: {reason} Skipping and continuing...")
-            skipped_modules.append({"module": "bopla", "reason": reason})
+            record_skip("BOPLA module", "bopla", "Unexpected error while running BOPLA check.")
 
     # Run Misconfig
     if args.misconfig or args.all:
@@ -104,10 +122,10 @@ async def main():
             misconfig_results = check_misconfig(fuzzer_responses)
             if misconfig_results:
                 findings.extend(misconfig_results)
+        except ValueError as exc:
+            record_skip("Misconfig checker", "misconfig", str(exc))
         except Exception:
-            reason = "Empty fuzzer response. Check if the fuzzer ran successfully."
-            print(f"[!] Misconfig checker failed: {reason} Skipping and continuing...")
-            skipped_modules.append({"module": "misconfig", "reason": reason})
+            record_skip("Misconfig checker", "misconfig", "Unexpected error while inspecting response headers.")
 
     # Report findings
     print_results(findings, skipped_modules=skipped_modules)

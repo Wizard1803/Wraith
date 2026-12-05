@@ -28,6 +28,7 @@ STATUS_CLASSIFICATION: dict[int, tuple[str, str]] = {
     500: ("MEDIUM", "Alive but unstable - something executed and crashed"),
     301: ("LOW-MEDIUM", "Alive, redirects elsewhere (not followed)"),
     302: ("LOW-MEDIUM", "Alive, redirects elsewhere (not followed)"),
+    400: ("LOW", "Alive, bad request - route exists and expects parameters"),
     405: ("LOW", "Alive, wrong HTTP method - endpoint exists"),
 }
 
@@ -63,18 +64,19 @@ def _generate_candidate_urls(
     segments = parsed.path.split("/")
 
     target_index = None
-    for index, segment in enumerate(segments):
-        if VERSION_SEGMENT_PATTERN.match(segment):
-            target_index = index
-            break
-
-    if target_index is None and version_segment:
+    if version_segment:
         if version_segment in segments:
             target_index = segments.index(version_segment)
         else:
             raise ValueError(
                 f"Configured version_segment '{version_segment}' was not found in target URL path '{parsed.path}'."
             )
+
+    if target_index is None:
+        for index, segment in enumerate(segments):
+            if VERSION_SEGMENT_PATTERN.match(segment):
+                target_index = index
+                break
 
     if target_index is None:
         raise ValueError(
@@ -100,16 +102,21 @@ async def _probe_endpoint(
     client: httpx.AsyncClient,
     url: str,
     headers: dict[str, str],
-) -> tuple[str, httpx.Response | None, Exception | None]:
-    """Send a single non-redirecting GET probe and capture either the response or request error."""
+) -> tuple[str, str, httpx.Response | None, Exception | None]:
+    """Send a non-redirecting GET probe, falling back to POST if Express/API returns 404."""
     try:
+        method = "GET"
         response = await client.get(url, headers=headers, follow_redirects=False)
-        return url, response, None
+        if response.status_code == 404:
+            # Express returns 404 instead of 405 on POST-only routes, so retry with POST.
+            method = "POST"
+            response = await client.post(url, headers=headers, json={}, follow_redirects=False)
+        return url, method, response, None
     except httpx.RequestError as exc:
-        return url, None, exc
+        return url, "GET", None, exc
 
 
-def _classify_response(url: str, response: httpx.Response) -> dict | None:
+def _classify_response(url: str, method: str, response: httpx.Response) -> dict | None:
     """Map an HTTP response to an ADR-005 finding dict, returning None for 404."""
     status_code = response.status_code
     if status_code == 404:
@@ -128,9 +135,10 @@ def _classify_response(url: str, response: httpx.Response) -> dict | None:
         "module": "fuzzer",
         "api_category": "API9",
         "endpoint": url,
+        "method": method,
         "status_code": status_code,
         "severity": severity,
-        "description": description,
+        "description": f"[{method} {status_code}] {description}",
     }
 
 
@@ -178,12 +186,12 @@ async def fuzz_endpoints(
     response_headers = {}
     failed_requests = 0
 
-    for url, response, error in probe_results:
+    for url, method, response, error in probe_results:
         if error is not None or response is None:
             failed_requests += 1
             continue
 
-        finding = _classify_response(url, response)
+        finding = _classify_response(url, method, response)
         if finding is not None:
             findings.append(finding)
             response_headers[url] = dict(response.headers)
