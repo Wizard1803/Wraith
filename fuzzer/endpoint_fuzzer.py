@@ -54,12 +54,12 @@ def _load_patterns(wordlist: str | None) -> list[str]:
     return list(dict.fromkeys(patterns))
 
 
-def _generate_candidate_urls(
+def _generate_candidate_entries(
     target_url: str,
     patterns: list[str],
     version_segment: str | None = None,
-) -> list[str]:
-    """Replace the detected (or configured) version path segment with each candidate pattern."""
+) -> tuple[str, list[tuple[str, str]]]:
+    """Return (original_segment, [(candidate_pattern, mutated_url), ...]) for target_url."""
     parsed = urlsplit(target_url)
     segments = parsed.path.split("/")
 
@@ -84,18 +84,27 @@ def _generate_candidate_urls(
         )
 
     original_segment = segments[target_index]
-    candidate_urls = []
+    entries = []
     for pattern in patterns:
         if pattern.lower() == original_segment.lower():
             continue
         mutated_segments = list(segments)
         mutated_segments[target_index] = pattern
         mutated_path = "/".join(mutated_segments)
-        candidate_urls.append(
-            urlunsplit((parsed.scheme, parsed.netloc, mutated_path, parsed.query, parsed.fragment))
-        )
+        mutated_url = urlunsplit((parsed.scheme, parsed.netloc, mutated_path, parsed.query, parsed.fragment))
+        entries.append((pattern, mutated_url))
 
-    return candidate_urls
+    return original_segment, entries
+
+
+def _generate_candidate_urls(
+    target_url: str,
+    patterns: list[str],
+    version_segment: str | None = None,
+) -> list[str]:
+    """Replace the detected (or configured) version path segment with each candidate pattern."""
+    _, entries = _generate_candidate_entries(target_url, patterns, version_segment)
+    return [url for _, url in entries]
 
 
 async def _probe_endpoint(
@@ -116,7 +125,13 @@ async def _probe_endpoint(
         return url, "GET", None, exc
 
 
-def _classify_response(url: str, method: str, response: httpx.Response) -> dict | None:
+def _classify_response(
+    url: str,
+    method: str,
+    response: httpx.Response,
+    mutation_info: str = "",
+    auth_label: str = "none",
+) -> dict | None:
     """Map an HTTP response to an ADR-005 finding dict, returning None for 404."""
     status_code = response.status_code
     if status_code == 404:
@@ -131,6 +146,7 @@ def _classify_response(url: str, method: str, response: httpx.Response) -> dict 
         severity = "INFO"
         description = f"Unknown response status code: {status_code}"
 
+    input_tag = f"{mutation_info} (auth={auth_label})" if mutation_info else f"auth={auth_label}"
     return {
         "module": "fuzzer",
         "api_category": "API9",
@@ -138,15 +154,17 @@ def _classify_response(url: str, method: str, response: httpx.Response) -> dict 
         "method": method,
         "status_code": status_code,
         "severity": severity,
-        "description": f"[{method} {status_code}] {description}",
+        "inputs_used": {"mutation": mutation_info, "method": method, "auth": auth_label},
+        "description": f"[{method} {status_code}] {input_tag} | {description}",
     }
 
 
 async def fuzz_endpoints(
     target_url: str,
-    token: str,
+    token: str | None = None,
     wordlist: str | None = None,
     version_segment: str | None = None,
+    token_label: str = "user_a",
 ) -> tuple[list, dict]:
     """
     Fuzzes the target URL for zombie versions or hidden endpoints (API9).
@@ -156,6 +174,7 @@ async def fuzz_endpoints(
     - token: Authorization token for authenticated testing.
     - wordlist: Optional file path to custom version patterns (defaults to internal hardcoded list / version_patterns.txt).
     - version_segment: Optional explicit version segment to replace if auto-detection fails.
+    - token_label: Safe display label for the token identity in findings/reports.
 
     High-level behavior:
     1. Detects version segment in URL path using regex (e.g. v1-v5, dev, beta, internal); falls back to version_segment or raises error.
@@ -170,16 +189,21 @@ async def fuzz_endpoints(
       - response_headers: Mapping or collection of headers fetched during discovery for the misconfig checker.
     """
     patterns = _load_patterns(wordlist)
-    candidate_urls = _generate_candidate_urls(target_url, patterns, version_segment)
+    original_segment, candidate_entries = _generate_candidate_entries(target_url, patterns, version_segment)
+    pattern_by_url = {url: candidate for candidate, url in candidate_entries}
 
     headers = {}
     if token:
         auth_value = token if token.lower().startswith("bearer ") else f"Bearer {token}"
         headers["Authorization"] = auth_value
+    auth_label = token_label if token else "none"
+
+    all_targets = [url for _, url in candidate_entries]
+    all_targets.append(target_url)
 
     async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT_SECONDS) as client:
         probe_results = await asyncio.gather(
-            *(_probe_endpoint(client, url, headers) for url in candidate_urls)
+            *(_probe_endpoint(client, url, headers) for url in all_targets)
         )
 
     findings = []
@@ -191,12 +215,24 @@ async def fuzz_endpoints(
             failed_requests += 1
             continue
 
-        finding = _classify_response(url, method, response)
+        if url == target_url:
+            if response.status_code != 404:
+                response_headers[url] = dict(response.headers)
+            continue
+
+        candidate = pattern_by_url.get(url, "?")
+        finding = _classify_response(
+            url,
+            method,
+            response,
+            mutation_info=f"{original_segment} -> {candidate}",
+            auth_label=auth_label,
+        )
         if finding is not None:
             findings.append(finding)
             response_headers[url] = dict(response.headers)
 
-    if failed_requests == len(candidate_urls) and candidate_urls:
+    if failed_requests == len(all_targets) and all_targets:
         raise ConnectionError(f"Target unreachable: all {failed_requests} fuzzer requests failed.")
 
     return findings, response_headers
