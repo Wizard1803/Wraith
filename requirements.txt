@@ -1,4 +1,3 @@
-httpx
-asyncio
-pyyaml
-rich
+httpx>=0.28,<1.0
+pyyaml>=6.0,<7.0
+rich>=14.0,<15.0

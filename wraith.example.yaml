@@ -1,7 +1,8 @@
 target: http://localhost:3000/api/v3/transfer
+# Any two user key names work (e.g. user_a/user_b or alice/bob); optional for unauthenticated --fuzz/--bopla
 tokens:
-  alice: ALICE_TOKEN_PLACEHOLDER
-  bob: BOB_TOKEN_PLACEHOLDER
+  user_a: USER_A_TOKEN_PLACEHOLDER
+  user_b: USER_B_TOKEN_PLACEHOLDER
 
 # Optional configuration overrides
 # wordlist: wordlists/version_patterns.txt
@@ -12,6 +13,7 @@ tokens:
 #   account_id: ACC002
 #   amount: 10
 # bopla_target: http://localhost:3000/api/dev/update_user
+# bopla_method: POST
 # bopla_verify_url: http://localhost:3000/api/dev/user
 # bopla_payloads:
 #   - role
